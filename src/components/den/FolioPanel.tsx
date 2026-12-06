@@ -1,8 +1,6 @@
-// FolioPanel.tsx — Book tracker with Open Library search + Ollama Inspo
+// FolioPanel.tsx — Book tracker
 import { useState } from "react";
 import { useDen, type Book } from "./DenContext";
-import { getBookInspo } from "../../services/ollama";
-import { useOllama } from "@/components/OllamaContext";
 import "./den.css";
 
 function StarRating({ value, onChange }: { value: number; onChange: (v: number) => void }) {
@@ -38,7 +36,6 @@ export function FolioPanel() {
   } = useDen();
 
   // Manual Entry Form
-  const { selectedModel, status: ollamaStatus } = useOllama();
   const [newTitle, setNewTitle] = useState("");
   const [newAuthor, setNewAuthor] = useState("");
   const [newImage, setNewImage] = useState<string | null>(null);
@@ -46,27 +43,6 @@ export function FolioPanel() {
 
   const [finishRating, setFinishRating] = useState(4);
   const [finishQuote, setFinishQuote] = useState("");
-  const [inspoId, setInspoId] = useState<string | null>(null);
-  const [inspoLoading, setInspoLoading] = useState(false);
-  const [inspoData, setInspoData] = useState<Record<string, string[]>>({});
-
-  const handleInspo = async (b: { id: string; title: string; author: string }) => {
-    if (inspoData[b.id]) {
-      setInspoId(inspoId === b.id ? null : b.id);
-      return;
-    }
-    setInspoId(b.id);
-    setInspoLoading(true);
-    const insights = await getBookInspo(b.title, b.author, ollamaStatus === "running" ? selectedModel : undefined);
-    setInspoData((d) => ({
-      ...d,
-      [b.id]:
-        insights.length > 0
-          ? insights
-          : ["Ollama not available — start it locally to get insights."],
-    }));
-    setInspoLoading(false);
-  };
   const [showFinish, setShowFinish] = useState(false);
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -429,34 +405,9 @@ export function FolioPanel() {
                       "{b.favouriteQuote}"<div className="den-quote-attr">— {b.author}</div>
                     </div>
                   )}
-                  {inspoId === b.id && inspoData[b.id] && (
-                    <div
-                      style={{
-                        marginTop: 8,
-                        padding: "6px 8px",
-                        background: "rgba(0,0,0,0.3)",
-                        borderRadius: 6,
-                        fontSize: 12,
-                        color: "var(--den-text-dim)",
-                      }}
-                    >
-                      {inspoData[b.id].map((line, li) => (
-                        <div key={li} style={{ marginBottom: 4 }}>
-                          {line}
-                        </div>
-                      ))}
-                    </div>
-                  )}
                   <div
                     style={{ display: "flex", justifyContent: "flex-end", gap: 6, marginTop: 6 }}
                   >
-                    <button
-                      className="den-btn"
-                      onClick={() => handleInspo(b)}
-                      style={{ fontSize: 10 }}
-                    >
-                      {inspoLoading && inspoId === b.id ? "..." : "✦ Inspo"}
-                    </button>
                     <button
                       className="den-btn den-btn--danger"
                       onClick={() => removeFromReadLog(b.id)}

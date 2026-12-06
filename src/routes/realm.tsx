@@ -937,7 +937,7 @@ function RealmPage() {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.4 }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-md"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/90 p-4 pt-16 backdrop-blur-md"
           onClick={() => setOpenId(null)}
         >
           <motion.div
@@ -948,7 +948,7 @@ function RealmPage() {
             className="relative flex flex-col rounded-xl overflow-hidden shadow-[0_0_80px_rgba(0,0,0,0.8),inset_0_1px_0_rgba(201,168,76,0.1)]"
             style={{
               width: "min(95vw, 1100px)",
-              height: "min(90vh, 800px)",
+              height: "min(85vh, 780px)",
               background: "linear-gradient(170deg, rgba(14,9,4,0.98), rgba(22,14,6,0.98))",
               border: "1px solid rgba(201,168,76,0.3)",
             }}

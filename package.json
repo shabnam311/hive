@@ -10,6 +10,7 @@
   "preview": "vite preview",
   "build:web": "vite build",
   "build:electron": "vite build --mode electron",
+  "deploy": "npm run build && node scripts/make-404.mjs && gh-pages -d dist",
   "electron:dev": "concurrently \"vite --mode electron\" \"wait-on http://localhost:5173 && electron .\"",
   "electron:build": "npm run build:electron && electron-builder",
   "electron:build:win": "npm run build:electron && electron-builder --win",

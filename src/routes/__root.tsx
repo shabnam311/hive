@@ -1,6 +1,4 @@
-import { Outlet, Link, createRootRoute, useNavigate } from "@tanstack/react-router";
-import { OllamaProvider, useOllama } from "@/components/OllamaContext";
-import { OllamaSetup } from "@/components/OllamaSetup";
+import { Outlet, createRootRoute } from "@tanstack/react-router";
 import { DenProvider, useDen } from "@/components/den/DenContext";
 import { useState } from "react";
 
@@ -56,17 +54,8 @@ function MiniPlayer() {
 }
 
 function AppShell() {
-  const { showSetup, retry, dismiss } = useOllama();
-  const navigate = useNavigate();
-
-  function handleDismiss() {
-    dismiss();
-    navigate({ to: "/" });
-  }
-
   return (
     <>
-      {showSetup && <OllamaSetup onRetry={retry} onDismiss={handleDismiss} />}
       <Outlet />
       <MiniPlayer />
     </>
@@ -75,10 +64,8 @@ function AppShell() {
 
 export const Route = createRootRoute({
   component: () => (
-    <OllamaProvider>
-      <DenProvider>
-        <AppShell />
-      </DenProvider>
-    </OllamaProvider>
+    <DenProvider>
+      <AppShell />
+    </DenProvider>
   ),
 });

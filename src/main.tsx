@@ -4,8 +4,6 @@ import { RouterProvider } from "@tanstack/react-router";
 import { router } from "./router";
 import "./styles.css";
 
-<RouterProvider router={router} />
-
 declare module "@tanstack/react-router" {
   interface Register {
     router: typeof router;

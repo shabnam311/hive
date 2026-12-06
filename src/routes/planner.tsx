@@ -170,6 +170,7 @@ function PlannerPage() {
       ...prev,
       [selected]: [
         ...(prev[selected] ?? []),
+        { id: crypto.randomUUID(), text, done: false },
       ],
     }));
     setDraft("");

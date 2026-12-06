@@ -1,13 +1,9 @@
 // SubjectWorkspace.tsx
-// NotebookLM-style AI tutor workspace.
-// Layout: Sources panel (left 28%) + AI Chat panel (right 72%)
-// Features: document upload, persistent chat memory, flashcards, quiz, notes
-// AI: Ollama (local) — no API keys, no cloud, no internet required
+// Study workspace for a subject: Sources (uploaded notes/docs), Personal Notes, and Flashcards.
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { playSoftClick, playFlip, playSuccess } from "@/lib/sounds";
+import { useCallback, useRef, useState } from "react";
+import { playFlip, playSoftClick } from "@/lib/sounds";
 import { motion } from "framer-motion";
-import { streamChat, checkOllamaHealth, getBestModel } from "../../services/ollama";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -42,7 +38,7 @@ export interface WorkspaceSubject {
   confidence: number;
   notes: string;
   documents: StudyDoc[];
-  chatHistory: Message[];
+  chatHistory?: Message[];
   flashcards: Flashcard[];
   lastStudied: string | null;
 }
@@ -59,85 +55,18 @@ function uid() {
   return Math.random().toString(36).slice(2, 10);
 }
 
-function confidenceLabel(v: number) {
-  if (v <= 20) return "barely";
-  if (v <= 40) return "familiar";
-  if (v <= 60) return "decent";
-  if (v <= 80) return "solid";
-  return "mastered";
-}
-
-function confidenceColor(v: number) {
-  if (v <= 20) return "#c0392b";
-  if (v <= 40) return "#e67e22";
-  if (v <= 60) return "#c9a84c";
-  if (v <= 80) return "#8b6914";
-  return "#27ae60";
-}
-
-function buildSystemPrompt(subject: WorkspaceSubject): string {
-  const docs = subject.documents
-    .map((d) => `=== ${d.name} ===\n${d.content.slice(0, 2200)}`)
-    .join("\n\n");
-
-  return `You are a brilliant, warm tutor for: "${subject.name}".
-Speak conversationally like a knowledgeable mentor — never dry or textbook-like.
-
-STUDENT: ${subject.hoursStudied.toFixed(1)}h studied · confidence ${subject.confidence}/100 (${confidenceLabel(subject.confidence)}) · last studied ${subject.lastStudied ?? "just starting"}
-
-${docs ? `STUDY MATERIAL (primary source):\n${docs}` : "No documents uploaded yet — use your general knowledge of the subject."}
-
-RULES:
-- Explain: simple concept → example → check understanding
-- For flashcards: respond ONLY with valid JSON array: [{"front":"...","back":"..."}]
-- For quiz: 5 questions, 4 options each, mark correct with *
-- For summary: structured bullet points by topic
-- Reference previous conversations naturally
-- End with a follow-up question or next step
-- Use "we" — you're learning together`;
-}
-
-// ─── AI call ──────────────────────────────────────────────────────────────────
-
-async function callAI(
-  systemPrompt: string,
-  history: Message[],
-  userMessage: string,
-  onChunk: (token: string) => void,
-  _useOllama: boolean = true,
-  modelName?: string,
-): Promise<string> {
-  const messages = [
-    { role: "system" as const, content: systemPrompt },
-    ...history.slice(-38).map((m) => ({ role: m.role as "user" | "assistant", content: m.content })),
-    { role: "user" as const, content: userMessage },
-  ];
-
-  try {
-    let full = "";
-    const stream = streamChat(messages, undefined, modelName);
-    for await (const token of stream) {
-      full += token;
-      onChunk(token);
-    }
-    return full;
-  } catch {
-    const fallback = "Ollama isn't running. Start it with `ollama serve` in your terminal, then try again.";
-    for (const char of fallback) onChunk(char);
-    return fallback;
-  }
-}
-
 // ─── Sources Panel ────────────────────────────────────────────────────────────
 
 function SourcesPanel({
   subject,
   onUpdate,
-  onQuickAction,
+  selectedDocId,
+  onSelectDoc,
 }: {
   subject: WorkspaceSubject;
   onUpdate: (patch: Partial<WorkspaceSubject>) => void;
-  onQuickAction: (msg: string) => void;
+  selectedDocId: string | null;
+  onSelectDoc: (id: string | null) => void;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -148,52 +77,28 @@ function SourcesPanel({
       for (const file of Array.from(files)) {
         let content = "";
         if (file.type === "application/pdf") {
-          content = `[PDF: ${file.name} — install pdfjs-dist to extract text]`;
+          content = `[PDF: ${file.name}]`;
         } else {
           content = await file.text();
         }
         newDocs.push({
           id: uid(),
           name: file.name,
-          content: content.slice(0, 8000),
-          sizeKB: Math.round(file.size / 1024),
+          content: content.slice(0, 12000),
+          sizeKB: Math.max(1, Math.round(file.size / 1024)),
           uploadedAt: new Date().toISOString(),
         });
       }
       onUpdate({ documents: [...subject.documents, ...newDocs] });
+      playSoftClick();
     },
     [subject.documents, onUpdate],
   );
 
-  const removeDoc = (id: string) =>
+  const removeDoc = (id: string) => {
+    if (selectedDocId === id) onSelectDoc(null);
     onUpdate({ documents: subject.documents.filter((d) => d.id !== id) });
-
-  const QUICK = [
-    {
-      color: "#8b1c1c",
-      icon: "📋",
-      label: "Summarize all docs",
-      msg: "Create a structured summary of all my uploaded study material.",
-    },
-    {
-      color: "#1c3d5a",
-      icon: "🃏",
-      label: "Generate flashcards",
-      msg: "Generate 12 flashcards from my material as a JSON array.",
-    },
-    {
-      color: "#1a4028",
-      icon: "🧪",
-      label: "Quiz me",
-      msg: "Quiz me with 5 multiple-choice questions from my study material.",
-    },
-    {
-      color: "#c9a84c",
-      icon: "💡",
-      label: "What to study next",
-      msg: "Based on what we've covered, what should I focus on next?",
-    },
-  ];
+  };
 
   return (
     <div className="sources-panel">
@@ -208,7 +113,9 @@ function SourcesPanel({
         }}
         style={{ borderRadius: "12px" }}
       >
-        <span className="upload-icon text-[#c9a84c]/60" style={{ fontSize: "1.4rem" }}>✒️</span>
+        <span className="upload-icon text-[#c9a84c]/60" style={{ fontSize: "1.4rem" }}>
+          ✒️
+        </span>
         <span className="upload-text">drop notes or texts</span>
         <input
           ref={fileRef}
@@ -222,32 +129,33 @@ function SourcesPanel({
       <div className="doc-list">
         {subject.documents.length === 0 ? (
           <p className="empty-hint">
-            upload your notes and textbook pages — your tutor will learn from them.
+            upload your notes or text files to keep them organized here.
           </p>
         ) : (
           subject.documents.map((d) => (
-            <div key={d.id} className="doc-item">
+            <div
+              key={d.id}
+              className={`doc-item ${selectedDocId === d.id ? "selected" : ""}`}
+              onClick={() => onSelectDoc(selectedDocId === d.id ? null : d.id)}
+              style={{ cursor: "pointer" }}
+            >
               <span className="doc-icon">📄</span>
               <span className="doc-name" title={d.name}>
                 {d.name}
               </span>
               <span className="doc-size">{d.sizeKB}kb</span>
-              <button className="doc-remove" onClick={() => removeDoc(d.id)}>
+              <button
+                className="doc-remove"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  removeDoc(d.id);
+                }}
+              >
                 ✕
               </button>
             </div>
           ))
         )}
-      </div>
-      <div className="section-divider" />
-      <div className="panel-section-label">QUICK ACTIONS</div>
-      <div className="quick-actions">
-        {QUICK.map((q) => (
-          <button key={q.label} className="quick-btn group" onClick={() => onQuickAction(q.msg)}>
-            <div className="w-2.5 h-2.5 rounded-full flex-shrink-0 shadow-[inset_0_1px_3px_rgba(0,0,0,0.6)]" style={{ background: q.color }} />
-            <span className="truncate">{q.label}</span>
-          </button>
-        ))}
       </div>
       <div className="section-divider" />
       <div className="stats-row">
@@ -264,310 +172,90 @@ function SourcesPanel({
   );
 }
 
-// ─── Chat Panel ───────────────────────────────────────────────────────────────
-
-function ChatPanel(props: {
-  subject: WorkspaceSubject;
-  onUpdate: (patch: Partial<WorkspaceSubject>) => void;
-  activeTab: "chat" | "flashcards" | "quiz" | "notes";
-  setActiveTab: (t: "chat" | "flashcards" | "quiz" | "notes") => void;
-  sendRef: React.MutableRefObject<((msg: string) => void) | null>;
-  ollamaEnabled: boolean;
-  ollamaModel: string;
-}) {
-  const { subject, onUpdate, activeTab, setActiveTab, sendRef, ollamaEnabled, ollamaModel } = props;
-
-  const [input, setInput] = useState("");
-  const [streaming, setStreaming] = useState(false);
-  const [streamBuffer, setStreamBuffer] = useState("");
-  const bottomRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [subject.chatHistory, streamBuffer]);
-
-  const sendMessage = useCallback(
-    async (text: string) => {
-      if (!text.trim() || streaming) return;
-      setInput("");
-      setActiveTab("chat");
-      playSoftClick();
-
-      const userMsg: Message = {
-        id: uid(),
-        role: "user",
-        content: text,
-        timestamp: new Date().toISOString(),
-      };
-      const updatedHistory = [...subject.chatHistory, userMsg];
-      onUpdate({ chatHistory: updatedHistory });
-
-      setStreaming(true);
-      setStreamBuffer("");
-
-      let full = "";
-      try {
-        full = await callAI(
-          buildSystemPrompt(subject),
-          subject.chatHistory,
-          text,
-          (token) => {
-            full += token;
-            setStreamBuffer((prev) => prev + token);
-          },
-          ollamaEnabled,
-          ollamaModel,
-        );
-      } catch {
-        full = "Sorry, I couldn't connect to the tutor right now.";
-        setStreamBuffer(full);
-      }
-
-      const assistantMsg: Message = {
-        id: uid(),
-        role: "assistant",
-        content: full,
-        timestamp: new Date().toISOString(),
-      };
-      const finalHistory = [...updatedHistory, assistantMsg].slice(-80);
-      onUpdate({ chatHistory: finalHistory, lastStudied: new Date().toISOString() });
-
-      if (full.includes('"front"') && full.includes('"back"')) {
-        try {
-          const match = full.match(/\[\s*\{[\s\S]*?\}\s*\]/);
-          if (match) {
-            const parsed = JSON.parse(match[0]) as { front: string; back: string }[];
-            const cards: Flashcard[] = parsed.map((c) => ({
-              id: uid(),
-              front: c.front,
-              back: c.back,
-              difficulty: null,
-              createdAt: new Date().toISOString(),
-            }));
-            onUpdate({ flashcards: [...subject.flashcards, ...cards] });
-          }
-        } catch {}
-      }
-
-      setStreaming(false);
-      setStreamBuffer("");
-    },
-    [streaming, subject, onUpdate, setActiveTab, ollamaEnabled, ollamaModel],
-  );
-
-  sendRef.current = sendMessage;
-
-  const CHIPS = [
-    {
-      label: "📋 Summarize",
-      msg: "Summarize my uploaded study material in structured bullet points.",
-    },
-    { label: "🃏 Flashcards", msg: "Generate 12 flashcards from my material as a JSON array." },
-    {
-      label: "🧪 Quiz me",
-      msg: "Quiz me with 5 multiple-choice questions based on my study material.",
-    },
-    { label: "💡 Explain next", msg: "What should I understand next in this subject?" },
-  ];
-
-  return (
-    <div className="chat-panel">
-      <div className="tab-bar relative flex gap-1 px-4 pt-3 bg-[#0a0604] border-b border-[rgba(201,168,76,0.25)] shadow-[inset_0_2px_10px_rgba(0,0,0,0.5)]">
-        {(["chat", "flashcards", "quiz", "notes"] as const).map((t) => (
-          <button
-            key={t}
-            className={`relative px-5 py-2.5 font-display text-[10px] font-bold uppercase tracking-[0.25em] transition-all duration-300 rounded-t-md z-10 border-t border-l border-r ${
-              activeTab === t
-                ? "bg-[#0d0905] text-[#c9a84c] border-[rgba(201,168,76,0.4)] shadow-[0_-4px_12px_rgba(201,168,76,0.08)]"
-                : "bg-[#140c07] text-[#f4e4c1]/40 border-transparent hover:bg-[#1a100a] hover:text-[#f4e4c1]/70"
-            }`}
-            style={{ marginBottom: "-1px", paddingBottom: activeTab === t ? "calc(0.625rem + 1px)" : "0.625rem" }}
-            onClick={() => setActiveTab(t)}
-          >
-            {t === "chat"
-              ? "🦉 Chat"
-              : t === "flashcards"
-                ? "🃏 Cards"
-                : t === "quiz"
-                  ? "🧪 Quiz"
-                  : "📝 Notes"}
-            {t === "flashcards" && subject.flashcards.length > 0 && (
-              <span className="absolute -top-1.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-[#8b1c1c] text-[8px] text-[#f4e4c1] shadow-md border border-[#5a0c0c]">{subject.flashcards.length}</span>
-            )}
-            {activeTab === t && (
-              <motion.div
-                layoutId="activeTabIndicator"
-                className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-transparent via-[#c9a84c] to-transparent"
-              />
-            )}
-          </button>
-        ))}
-      </div>
-
-      {activeTab === "chat" && (
-        <>
-          <div className="messages-list relative z-10">
-            {subject.chatHistory.length === 0 && !streaming && (
-              <div className="chat-empty">
-                <motion.div
-                  className="owl-avatar text-5xl filter drop-shadow-[0_8px_16px_rgba(0,0,0,0.8)]"
-                  animate={{ y: [0, -8, 0] }}
-                  transition={{ repeat: Infinity, duration: 4, ease: "easeInOut" }}
-                >
-                  🦉
-                </motion.div>
-                <p className="welcome-text">
-                  Welcome to <strong>{subject.name}</strong>. Upload your notes or ask me anything —
-                  I remember every conversation.
-                </p>
-                <div className="chip-row">
-                  {CHIPS.map((c) => (
-                    <button key={c.label} className="chip" onClick={() => sendMessage(c.msg)}>
-                      {c.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-            {subject.chatHistory.map((m) => (
-              <div key={m.id} className={`message ${m.role}`}>
-                {m.role === "assistant" && (
-                  <motion.span
-                    className="msg-icon text-xl filter drop-shadow-[0_2px_4px_rgba(0,0,0,0.6)]"
-                    animate={{ rotate: [-2, 2, -2] }}
-                    transition={{ repeat: Infinity, duration: 3 }}
-                  >
-                    🦉
-                  </motion.span>
-                )}
-                <div className="msg-bubble">
-                  <pre className="msg-text">{m.content}</pre>
-                  <span className="msg-time">
-                    {new Date(m.timestamp).toLocaleTimeString([], {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </span>
-                </div>
-              </div>
-            ))}
-            {streaming && (
-              <div className="message assistant">
-                <motion.span
-                  className="msg-icon text-xl filter drop-shadow-[0_2px_4px_rgba(0,0,0,0.6)]"
-                  animate={{ scale: [1, 1.1, 1] }}
-                  transition={{ repeat: Infinity, duration: 1 }}
-                >
-                  😳
-                </motion.span>
-                <div className="msg-bubble streaming">
-                  <pre className="msg-text">
-                    {streamBuffer}
-                    <span className="cursor-blink">▋</span>
-                  </pre>
-                </div>
-              </div>
-            )}
-            <div ref={bottomRef} />
-          </div>
-          <div className="input-area">
-            {subject.chatHistory.length > 0 && (
-              <div className="chip-row chip-row-bottom">
-                {CHIPS.map((c) => (
-                  <button
-                    key={c.label}
-                    className="chip"
-                    onClick={() => sendMessage(c.msg)}
-                    disabled={streaming}
-                  >
-                    {c.label}
-                  </button>
-                ))}
-              </div>
-            )}
-            <div className="input-row relative">
-              <textarea
-                className="chat-input shadow-[inset_0_2px_8px_rgba(0,0,0,0.6)]"
-                placeholder={`ask anything about ${subject.name}...`}
-                value={input}
-                disabled={streaming}
-                onChange={(e) => setInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    sendMessage(input);
-                  }
-                }}
-                rows={2}
-                style={{
-                  cursor: `url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' style='font-size:20px'><text y='20'>✒️</text></svg>") 0 20, text`
-                }}
-              />
-              <button
-                className="send-btn group relative overflow-hidden shadow-[0_2px_8px_rgba(0,0,0,0.4)]"
-                disabled={streaming || !input.trim()}
-                onClick={() => sendMessage(input)}
-              >
-                <span className="relative z-10 transition-transform duration-300 group-hover:scale-125">{streaming ? "···" : "🖋️"}</span>
-                <div className="absolute inset-0 bg-[rgba(201,168,76,0.3)] opacity-0 group-hover:opacity-100 rounded-full scale-0 group-hover:scale-150 transition-all duration-500 origin-center" />
-              </button>
-            </div>
-          </div>
-        </>
-      )}
-
-      {activeTab === "flashcards" && (
-        <FlashcardsTab
-          flashcards={subject.flashcards}
-          onUpdate={(cards) => onUpdate({ flashcards: cards })}
-          onGenerate={() => sendMessage("Generate 12 flashcards from my material as a JSON array.")}
-        />
-      )}
-
-      {activeTab === "quiz" && (
-        <QuizTab
-          onStart={() =>
-            sendMessage(
-              "Quiz me with 5 multiple-choice questions from my study material. Format each question clearly.",
-            )
-          }
-          setActiveTab={setActiveTab}
-        />
-      )}
-
-      {activeTab === "notes" && (
-        <NotesTab notes={subject.notes} onChange={(notes) => onUpdate({ notes })} />
-      )}
-    </div>
-  );
-}
-
 // ─── Flashcards Tab ───────────────────────────────────────────────────────────
 
 function FlashcardsTab({
   flashcards,
   onUpdate,
-  onGenerate,
 }: {
   flashcards: Flashcard[];
   onUpdate: (cards: Flashcard[]) => void;
-  onGenerate: () => void;
 }) {
   const [idx, setIdx] = useState(0);
   const [flipped, setFlipped] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [front, setFront] = useState("");
+  const [back, setBack] = useState("");
+
+  const addCard = () => {
+    if (!front.trim() || !back.trim()) return;
+    const card: Flashcard = {
+      id: uid(),
+      front: front.trim(),
+      back: back.trim(),
+      difficulty: null,
+      createdAt: new Date().toISOString(),
+    };
+    const next = [...flashcards, card];
+    onUpdate(next);
+    setFront("");
+    setBack("");
+    setAdding(false);
+    setIdx(next.length - 1);
+    setFlipped(false);
+    playSoftClick();
+  };
+
+  if (adding) {
+    return (
+      <div className="flashcards-tab">
+        <div className="fc-form">
+          <div className="panel-section-label">NEW FLASHCARD</div>
+          <textarea
+            className="notes-area"
+            style={{ flex: "none", minHeight: 90 }}
+            placeholder="Question / front..."
+            value={front}
+            onChange={(e) => setFront(e.target.value)}
+            autoFocus
+          />
+          <textarea
+            className="notes-area"
+            style={{ flex: "none", minHeight: 90 }}
+            placeholder="Answer / back..."
+            value={back}
+            onChange={(e) => setBack(e.target.value)}
+          />
+          <div style={{ display: "flex", gap: "0.6rem", justifyContent: "flex-end" }}>
+            <button className="fc-clear" onClick={() => setAdding(false)}>
+              cancel
+            </button>
+            <button
+              className="lib-action-btn"
+              onClick={addCard}
+              disabled={!front.trim() || !back.trim()}
+            >
+              save card
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (flashcards.length === 0) {
     return (
       <div className="tab-empty">
         <p>no flashcards yet.</p>
-        <button className="lib-action-btn" onClick={onGenerate}>
-          🃏 generate from my material
+        <button className="lib-action-btn" onClick={() => setAdding(true)}>
+          + add flashcard
         </button>
       </div>
     );
   }
 
-  const fc = flashcards[idx];
+  const safeIdx = Math.min(idx, flashcards.length - 1);
+  const fc = flashcards[safeIdx];
   const setDiff = (d: Flashcard["difficulty"]) => {
     onUpdate(flashcards.map((c) => (c.id === fc.id ? { ...c, difficulty: d } : c)));
     setFlipped(false);
@@ -579,15 +267,25 @@ function FlashcardsTab({
     <div className="flashcards-tab">
       <div className="fc-progress">
         <span>
-          {idx + 1} / {flashcards.length}
+          {safeIdx + 1} / {flashcards.length}
         </span>
         <div className="fc-progress-bar">
           <div
             className="fc-progress-fill"
-            style={{ width: `${((idx + 1) / flashcards.length) * 100}%` }}
+            style={{ width: `${((safeIdx + 1) / flashcards.length) * 100}%` }}
           />
         </div>
-        <button className="fc-clear" onClick={() => onUpdate([])}>
+        <button className="lib-action-btn" style={{ padding: "0.25rem 0.6rem", fontSize: "0.62rem" }} onClick={() => setAdding(true)}>
+          + add
+        </button>
+        <button
+          className="fc-clear"
+          onClick={() => {
+            onUpdate([]);
+            setIdx(0);
+            setFlipped(false);
+          }}
+        >
           clear all
         </button>
       </div>
@@ -645,34 +343,6 @@ function FlashcardsTab({
   );
 }
 
-// ─── Quiz Tab ─────────────────────────────────────────────────────────────────
-
-function QuizTab({
-  onStart,
-  setActiveTab,
-}: {
-  onStart: () => void;
-  setActiveTab: (t: "chat" | "flashcards" | "quiz" | "notes") => void;
-}) {
-  return (
-    <div className="tab-empty">
-      <p style={{ marginBottom: "0.5rem" }}>quiz is powered by your tutor.</p>
-      <p style={{ fontSize: "0.8rem", color: "rgba(244,228,193,0.5)", marginBottom: "1.5rem" }}>
-        the questions will appear in chat so you can discuss answers together.
-      </p>
-      <button
-        className="lib-action-btn"
-        onClick={() => {
-          onStart();
-          setActiveTab("chat");
-        }}
-      >
-        🧪 start a quiz
-      </button>
-    </div>
-  );
-}
-
 // ─── Notes Tab ────────────────────────────────────────────────────────────────
 
 function NotesTab({ notes, onChange }: { notes: string; onChange: (n: string) => void }) {
@@ -694,23 +364,10 @@ function NotesTab({ notes, onChange }: { notes: string; onChange: (n: string) =>
 // ─── Main Export ──────────────────────────────────────────────────────────────
 
 export function SubjectWorkspace({ subject, onUpdate, onClose }: Props) {
-  const [activeTab, setActiveTab] = useState<"chat" | "flashcards" | "quiz" | "notes">("chat");
-  const sendRef = useRef<((msg: string) => void) | null>(null);
-  const [ollamaEnabled] = useState(true);
-  const [ollamaAvailable, setOllamaAvailable] = useState<boolean | null>(null);
-  const [ollamaModel, setOllamaModel] = useState("");
+  const [activeTab, setActiveTab] = useState<"notes" | "flashcards">("notes");
+  const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
 
-  useEffect(() => {
-    checkOllamaHealth().then((healthy) => {
-      setOllamaAvailable(healthy);
-      if (healthy) getBestModel().then((m) => setOllamaModel(m));
-    });
-  }, []);
-
-  const handleQuickAction = useCallback((msg: string) => {
-    setActiveTab("chat");
-    setTimeout(() => sendRef.current?.(msg), 80);
-  }, []);
+  const selectedDoc = subject.documents.find((d) => d.id === selectedDocId) ?? null;
 
   return (
     <>
@@ -718,53 +375,98 @@ export function SubjectWorkspace({ subject, onUpdate, onClose }: Props) {
       <div className="workspace-root">
         <div className="workspace-header">
           <div className="ws-title bg-[#0a0604] border border-[#1a1005] shadow-[inset_0_2px_4px_rgba(0,0,0,0.8),0_1px_1px_rgba(255,255,255,0.05)] px-3 py-1.5 rounded-lg flex items-center gap-3">
-            <span className="ws-color-dot shadow-[inset_0_1px_2px_rgba(0,0,0,0.5)]" style={{ background: subject.color }} />
+            <span
+              className="ws-color-dot shadow-[inset_0_1px_2px_rgba(0,0,0,0.5)]"
+              style={{ background: subject.color }}
+            />
             <span className="ws-name text-[#f4e4c1] tracking-widest">{subject.name}</span>
           </div>
           <div className="ws-header-right">
             <div className="ws-meta flex items-center gap-1.5 bg-[#0a0604] border border-[#1a1005] shadow-[inset_0_2px_4px_rgba(0,0,0,0.8)] px-2.5 py-1 rounded-md">
               <span className="text-[#c9a84c]/60 text-[10px]">⏳</span>
-              <span className="text-[#f4e4c1]/60 font-mono text-[10px] pt-px">{subject.hoursStudied.toFixed(1)}h</span>
-            </div>
-            <button
-              className="ollama-toggle"
-              onClick={() => {}}
-              title={
-                ollamaAvailable === null
-                  ? "Checking Ollama..."
-                  : ollamaAvailable
-                    ? `Ollama running — ${ollamaModel.split(":")[0] || "detecting model..."}`
-                    : "Ollama not running — start with: ollama serve"
-              }
-            >
-              <span
-                className={`ollama-dot ${ollamaAvailable ? "active shadow-[0_0_12px_rgba(39,174,96,0.8)] animate-pulse" : ""}`}
-              />
-              <span className="ollama-label">
-                {ollamaAvailable === null
-                  ? "..."
-                  : ollamaAvailable
-                    ? ollamaModel.split(":")[0] || "Ollama"
-                    : "AI offline"}
+              <span className="text-[#f4e4c1]/60 font-mono text-[10px] pt-px">
+                {subject.hoursStudied.toFixed(1)}h
               </span>
-            </button>
+            </div>
             <button className="ws-close" onClick={onClose}>
               ✕
             </button>
           </div>
         </div>
         <div className="workspace-body">
-          <SourcesPanel subject={subject} onUpdate={onUpdate} onQuickAction={handleQuickAction} />
-          <div className="divider-v" />
-          <ChatPanel
+          <SourcesPanel
             subject={subject}
             onUpdate={onUpdate}
-            activeTab={activeTab}
-            setActiveTab={setActiveTab}
-            sendRef={sendRef}
-            ollamaEnabled={ollamaEnabled}
-            ollamaModel={ollamaModel}
+            selectedDocId={selectedDocId}
+            onSelectDoc={setSelectedDocId}
           />
+          <div className="divider-v" />
+          <div className="chat-panel">
+            <div className="tab-bar relative flex gap-1 px-4 pt-3 bg-[#0a0604] border-b border-[rgba(201,168,76,0.25)] shadow-[inset_0_2px_10px_rgba(0,0,0,0.5)]">
+              {(["notes", "flashcards"] as const).map((t) => (
+                <button
+                  key={t}
+                  className={`relative px-5 py-2.5 font-display text-[10px] font-bold uppercase tracking-[0.25em] transition-all duration-300 rounded-t-md z-10 border-t border-l border-r ${
+                    activeTab === t && !selectedDoc
+                      ? "bg-[#0d0905] text-[#c9a84c] border-[rgba(201,168,76,0.4)] shadow-[0_-4px_12px_rgba(201,168,76,0.08)]"
+                      : "bg-[#140c07] text-[#f4e4c1]/40 border-transparent hover:bg-[#1a100a] hover:text-[#f4e4c1]/70"
+                  }`}
+                  style={{
+                    marginBottom: "-1px",
+                    paddingBottom: activeTab === t && !selectedDoc ? "calc(0.625rem + 1px)" : "0.625rem",
+                  }}
+                  onClick={() => {
+                    setSelectedDocId(null);
+                    setActiveTab(t);
+                  }}
+                >
+                  {t === "notes" ? "📝 Notes" : "🃏 Cards"}
+                  {t === "flashcards" && subject.flashcards.length > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-[#8b1c1c] text-[8px] text-[#f4e4c1] shadow-md border border-[#5a0c0c]">
+                      {subject.flashcards.length}
+                    </span>
+                  )}
+                  {activeTab === t && !selectedDoc && (
+                    <motion.div
+                      layoutId="activeTabIndicator"
+                      className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-transparent via-[#c9a84c] to-transparent"
+                    />
+                  )}
+                </button>
+              ))}
+            </div>
+
+            {selectedDoc ? (
+              <div className="notes-tab">
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "0.4rem" }}>
+                  <span className="panel-section-label">📄 {selectedDoc.name}</span>
+                  <button className="fc-clear" onClick={() => setSelectedDocId(null)}>
+                    back to {activeTab}
+                  </button>
+                </div>
+                <pre className="notes-area" style={{ overflowY: "auto", whiteSpace: "pre-wrap", margin: 0 }}>
+                  {selectedDoc.content}
+                </pre>
+              </div>
+            ) : (
+              <>
+                {activeTab === "notes" && (
+                  <NotesTab
+                    notes={subject.notes}
+                    onChange={(notes) =>
+                      onUpdate({ notes, lastStudied: new Date().toISOString() })
+                    }
+                  />
+                )}
+                {activeTab === "flashcards" && (
+                  <FlashcardsTab
+                    flashcards={subject.flashcards}
+                    onUpdate={(cards) => onUpdate({ flashcards: cards })}
+                  />
+                )}
+              </>
+            )}
+          </div>
         </div>
       </div>
     </>
@@ -807,67 +509,24 @@ const STYLES = `
 .upload-zone:hover { border-color: rgba(201,168,76,0.7); background: rgba(201,168,76,0.04); }
 .upload-icon { font-size: 1.2rem; color: rgba(201,168,76,0.5); }
 .upload-text { font-size: 0.78rem; color: rgba(244,228,193,0.45); text-align: center; }
-.doc-list { display: flex; flex-direction: column; gap: 0.3rem; }
+.doc-list { display: flex; flex-direction: column; gap: 0.3rem; flex: 1; }
 .empty-hint { font-size: 0.78rem; font-style: italic; color: rgba(244,228,193,0.35); text-align: center; line-height: 1.5; padding: 0.4rem 0; }
-.doc-item { display: flex; align-items: center; gap: 0.4rem; padding: 0.35rem 0.5rem; border-radius: 3px; background: rgba(201,168,76,0.06); border: 1px solid rgba(201,168,76,0.12); font-size: 0.8rem; }
+.doc-item { display: flex; align-items: center; gap: 0.4rem; padding: 0.35rem 0.5rem; border-radius: 3px; background: rgba(201,168,76,0.06); border: 1px solid rgba(201,168,76,0.12); font-size: 0.8rem; transition: border-color 0.15s, background 0.15s; }
+.doc-item:hover, .doc-item.selected { background: rgba(201,168,76,0.12); border-color: rgba(201,168,76,0.4); }
 .doc-icon { flex-shrink: 0; }
 .doc-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgba(244,228,193,0.75); }
 .doc-size { font-size: 0.7rem; color: rgba(244,228,193,0.35); flex-shrink: 0; }
 .doc-remove { background: none; border: none; color: rgba(244,228,193,0.3); cursor: pointer; font-size: 0.7rem; padding: 0 0.2rem; transition: color 0.15s; }
 .doc-remove:hover { color: #c0392b; }
 .section-divider { height: 1px; background: rgba(201,168,76,0.12); margin: 0.2rem 0; }
-.quick-actions { display: flex; flex-direction: column; gap: 0.3rem; }
-.quick-btn { display: flex; align-items: center; gap: 0.5rem; background: rgba(201,168,76,0.06); border: 1px solid rgba(201,168,76,0.18); border-radius: 3px; color: rgba(244,228,193,0.7); font-family: 'Crimson Text', serif; font-size: 0.82rem; padding: 0.4rem 0.6rem; cursor: pointer; text-align: left; transition: all 0.18s; }
-.quick-btn:hover { background: rgba(201,168,76,0.12); border-color: rgba(201,168,76,0.4); color: #c9a84c; }
 .stats-row { display: flex; gap: 1rem; }
 .stat-item { display: flex; flex-direction: column; gap: 0.15rem; }
 .stat-label { font-family: 'Cinzel', serif; font-size: 0.55rem; letter-spacing: 0.18em; color: rgba(201,168,76,0.5); }
 .stat-value { font-size: 0.95rem; color: #c9a84c; }
-.ollama-toggle { display: flex; align-items: center; gap: 0.4rem; background: rgba(201,168,76,0.06); border: 1px solid rgba(201,168,76,0.2); border-radius: 20px; padding: 0.25rem 0.65rem; cursor: pointer; transition: all 0.2s; }
-.ollama-toggle:hover { border-color: rgba(201,168,76,0.5); background: rgba(201,168,76,0.1); }
-.ollama-dot { width: 7px; height: 7px; border-radius: 50%; background: rgba(244,228,193,0.25); transition: all 0.3s; flex-shrink: 0; }
-.ollama-dot.active { background: #27ae60; box-shadow: 0 0 8px rgba(39,174,96,0.5); }
-.ollama-dot.available { background: #c9a84c; box-shadow: 0 0 6px rgba(201,168,76,0.3); }
-.ollama-label { font-family: 'Cinzel', serif; font-size: 0.6rem; letter-spacing: 0.12em; color: rgba(244,228,193,0.5); }
 .chat-panel { flex: 1; display: flex; flex-direction: column; overflow: hidden; min-width: 0; }
 .tab-bar { display: flex; border-bottom: 1px solid rgba(201,168,76,0.15); flex-shrink: 0; padding: 0 1rem; }
-.tab-btn { background: none; border: none; border-bottom: 2px solid transparent; color: rgba(244,228,193,0.45); font-family: 'Cinzel', serif; font-size: 0.65rem; letter-spacing: 0.18em; padding: 0.7rem 1rem; cursor: pointer; transition: all 0.18s; position: relative; }
-.tab-btn:hover { color: rgba(244,228,193,0.7); }
-.tab-btn.active { color: #c9a84c; border-bottom-color: #c9a84c; }
-.tab-badge { position: absolute; top: 4px; right: 4px; background: #c9a84c; color: #0d0905; font-size: 0.55rem; width: 14px; height: 14px; border-radius: 50%; display: flex; align-items: center; justify-content: center; }
-.messages-list { flex: 1; overflow-y: auto; padding: 1.2rem 1.4rem; display: flex; flex-direction: column; gap: 1rem; scroll-behavior: smooth; }
-.messages-list::-webkit-scrollbar { width: 3px; }
-.messages-list::-webkit-scrollbar-thumb { background: rgba(201,168,76,0.25); border-radius: 2px; }
-.chat-empty { display: flex; flex-direction: column; align-items: center; gap: 0.8rem; padding: 2rem 1rem; text-align: center; }
-.owl-avatar { font-size: 2.4rem; }
-.welcome-text { font-size: 1rem; color: rgba(244,228,193,0.65); line-height: 1.6; max-width: 420px; }
-.welcome-text strong { color: #c9a84c; font-weight: 600; }
-.chip-row { display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: center; margin-top: 0.4rem; }
-.chip-row-bottom { justify-content: flex-start; padding: 0.4rem 1.4rem 0; }
-.chip { background: rgba(201,168,76,0.08); border: 1px solid rgba(201,168,76,0.25); border-radius: 20px; color: rgba(244,228,193,0.65); font-family: 'Crimson Text', serif; font-size: 0.82rem; padding: 0.3rem 0.75rem; cursor: pointer; transition: all 0.18s; }
-.chip:hover { background: rgba(201,168,76,0.15); border-color: rgba(201,168,76,0.5); color: #c9a84c; }
-.chip:disabled { opacity: 0.4; cursor: not-allowed; }
-.message { display: flex; gap: 0.65rem; align-items: flex-start; }
-.message.user { flex-direction: row-reverse; }
-.msg-icon { font-size: 1.1rem; flex-shrink: 0; margin-top: 0.15rem; }
-.msg-bubble { max-width: 78%; display: flex; flex-direction: column; gap: 0.25rem; }
-.message.user .msg-bubble { align-items: flex-end; }
-.msg-text { background: rgba(26,14,4,0.85); border: 1px solid rgba(201,168,76,0.18); border-radius: 12px 12px 12px 2px; padding: 0.65rem 0.9rem; font-family: 'Crimson Text', serif; font-size: 0.95rem; line-height: 1.6; color: #f4e4c1; white-space: pre-wrap; word-break: break-word; margin: 0; }
-.message.user .msg-text { background: rgba(201,168,76,0.14); border-color: rgba(201,168,76,0.3); border-radius: 12px 12px 2px 12px; }
-.msg-bubble.streaming .msg-text { border-color: rgba(201,168,76,0.35); }
-.cursor-blink { animation: blink 0.8s steps(1) infinite; color: #c9a84c; }
-@keyframes blink { 50% { opacity: 0; } }
-.msg-time { font-size: 0.65rem; color: rgba(244,228,193,0.3); padding: 0 0.2rem; }
-.input-area { border-top: 1px solid rgba(201,168,76,0.15); flex-shrink: 0; padding: 0.8rem 1.4rem; display: flex; flex-direction: column; gap: 0.5rem; background: rgba(12,8,3,0.4); }
-.input-row { display: flex; gap: 0.6rem; align-items: flex-end; }
-.chat-input { flex: 1; background: rgba(26,14,4,0.8); border: 1px solid rgba(201,168,76,0.25); border-radius: 4px; color: #f4e4c1; font-family: 'Crimson Text', serif; font-size: 0.95rem; padding: 0.55rem 0.8rem; resize: none; outline: none; line-height: 1.5; transition: border-color 0.18s; }
-.chat-input:focus { border-color: rgba(201,168,76,0.6); }
-.chat-input::placeholder { color: rgba(244,228,193,0.3); }
-.chat-input:disabled { opacity: 0.5; }
-.send-btn { background: rgba(201,168,76,0.18); border: 1px solid rgba(201,168,76,0.45); border-radius: 4px; color: #c9a84c; font-size: 1.1rem; width: 40px; height: 40px; cursor: pointer; transition: all 0.18s; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
-.send-btn:hover:not(:disabled) { background: rgba(201,168,76,0.3); border-color: #c9a84c; }
-.send-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .flashcards-tab { flex: 1; display: flex; flex-direction: column; align-items: center; padding: 1.5rem 2rem; gap: 1rem; overflow-y: auto; }
+.fc-form { width: 100%; max-width: 480px; display: flex; flex-direction: column; gap: 0.8rem; }
 .fc-progress { display: flex; align-items: center; gap: 0.8rem; width: 100%; max-width: 480px; font-size: 0.8rem; color: rgba(244,228,193,0.5); }
 .fc-progress-bar { flex: 1; height: 3px; background: rgba(201,168,76,0.15); border-radius: 2px; overflow: hidden; }
 .fc-progress-fill { height: 100%; background: #c9a84c; transition: width 0.3s; }
@@ -896,6 +555,7 @@ const STYLES = `
 .tab-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.6rem; color: rgba(244,228,193,0.45); font-style: italic; font-size: 0.95rem; text-align: center; padding: 2rem; }
 .lib-action-btn { background: rgba(201,168,76,0.1); border: 1px solid rgba(201,168,76,0.35); border-radius: 4px; color: #c9a84c; font-family: 'Cinzel', serif; font-size: 0.7rem; letter-spacing: 0.1em; padding: 0.5rem 1.1rem; cursor: pointer; transition: all 0.18s; }
 .lib-action-btn:hover { background: rgba(201,168,76,0.2); border-color: #c9a84c; }
+.lib-action-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .notes-tab { flex: 1; display: flex; flex-direction: column; padding: 1rem 1.4rem; gap: 0.4rem; overflow: hidden; }
 .notes-area { flex: 1; background: rgba(20,12,4,0.7); border: 1px solid rgba(201,168,76,0.18); border-radius: 4px; color: #f4e4c1; font-family: 'Crimson Text', serif; font-size: 0.95rem; line-height: 1.7; padding: 0.9rem; resize: none; outline: none; transition: border-color 0.18s; }
 .notes-area:focus { border-color: rgba(201,168,76,0.4); }

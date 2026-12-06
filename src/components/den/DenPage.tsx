@@ -1,6 +1,6 @@
 // DenPage.tsx — Root page: wraps everything in DenProvider, renders scene + overlays
 import { useEffect, useCallback, Suspense, Component, type ReactNode } from "react";
-import { DenProvider, useDen } from "./DenContext";
+import { useDen } from "./DenContext";
 import { DenScene } from "./DenScene";
 import { DenSubNav } from "./DenSubNav";
 import { EchoPanel } from "./EchoPanel";
@@ -139,9 +139,5 @@ function DenPageInner() {
 }
 
 export function DenPage() {
-  return (
-    <DenProvider>
-      <DenPageInner />
-    </DenProvider>
-  );
+  return <DenPageInner />;
 }

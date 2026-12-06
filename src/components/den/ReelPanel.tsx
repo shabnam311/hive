@@ -1,8 +1,6 @@
-// ReelPanel.tsx — Movie journal with TMDB search + Ollama Inspo
+// ReelPanel.tsx — Movie journal
 import { useState } from "react";
-import { useDen, type Movie, type WatchedMovie } from "./DenContext";
-import { getMovieInspo } from "../../services/ollama";
-import { useOllama } from "@/components/OllamaContext";
+import { useDen, type Movie } from "./DenContext";
 import "./den.css";
 
 function StarRating({ value, onChange }: { value: number; onChange: (v: number) => void }) {
@@ -42,11 +40,6 @@ export function ReelPanel() {
   const [markingId, setMarkingId] = useState<string | null>(null);
   const [markRating, setMarkRating] = useState(4);
   const [markNote, setMarkNote] = useState("");
-
-  const { selectedModel, status: ollamaStatus } = useOllama();
-  const [inspoId, setInspoId] = useState<string | null>(null);
-  const [inspoLoading, setInspoLoading] = useState(false);
-  const [inspoData, setInspoData] = useState<Record<string, string[]>>({});
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -88,24 +81,6 @@ export function ReelPanel() {
     setNewYear("");
     setNewImage(null);
     setIsAdding(false);
-  };
-
-  const handleInspo = async (m: WatchedMovie) => {
-    if (inspoData[m.id]) {
-      setInspoId(inspoId === m.id ? null : m.id);
-      return;
-    }
-    setInspoId(m.id);
-    setInspoLoading(true);
-    const insights = await getMovieInspo(m.title, m.year, ollamaStatus === "running" ? selectedModel : undefined);
-    setInspoData((d) => ({
-      ...d,
-      [m.id]:
-        insights.length > 0
-          ? insights
-          : ["Ollama not available — start it locally to get insights."],
-    }));
-    setInspoLoading(false);
   };
 
   const thisMonth = watched.filter((m) => {
@@ -372,35 +347,9 @@ export function ReelPanel() {
                         "{m.note}"
                       </div>
                     )}
-                    {/* Inspo section */}
-                    {inspoId === m.id && inspoData[m.id] && (
-                      <div
-                        style={{
-                          marginTop: 8,
-                          padding: "6px 8px",
-                          background: "rgba(0,0,0,0.3)",
-                          borderRadius: 6,
-                          fontSize: 12,
-                          color: "var(--den-text-dim)",
-                        }}
-                      >
-                        {inspoData[m.id].map((line, li) => (
-                          <div key={li} style={{ marginBottom: 4 }}>
-                            {line}
-                          </div>
-                        ))}
-                      </div>
-                    )}
                     <div
                       style={{ display: "flex", justifyContent: "flex-end", gap: 6, marginTop: 6 }}
                     >
-                      <button
-                        className="den-btn"
-                        onClick={() => handleInspo(m)}
-                        style={{ fontSize: 10 }}
-                      >
-                        {inspoLoading && inspoId === m.id ? "..." : "✦ Inspo"}
-                      </button>
                       <button
                         className="den-btn den-btn--danger"
                         onClick={() => removeWatched(m.id)}
